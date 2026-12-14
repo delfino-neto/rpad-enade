@@ -1,0 +1,23 @@
+# Virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Raw data files (large CSV/ZIP downloads)
+data/*.csv
+data/*.zip
+SoU_enade/
+SoU_enade.zip
+
+# Saved model artifacts (regenerated automatically)
+artifacts/*.joblib
+
+# OS / Editor
+.DS_Store
+.vscode/
