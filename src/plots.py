@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import uuid
 from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.io._base_renderers import ExternalRenderer
 from plotly.subplots import make_subplots
 
 from src.dictionaries import (
@@ -23,6 +27,93 @@ PRIMARY_COLOR = "#2563EB"
 ACCENT_COLOR = "#F97316"
 REFERENCE_COLOR = "#DC2626"
 PLOTLY_TEMPLATE = "plotly_white"
+PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+
+
+class _EnadeUniversalRenderer(ExternalRenderer):
+    """Dual renderer: static PNG fallback for GitHub + interactive Plotly HTML for Jupyter/Colab."""
+
+    def render(self, fig_dict: dict[str, object]) -> None:
+        from IPython.display import display
+
+        layout = fig_dict.get("layout") if isinstance(fig_dict.get("layout"), dict) else {}
+        width = int(layout.get("width") or 1050)
+        height = int(layout.get("height") or 480)
+
+        try:
+            import io
+            from PIL import Image
+
+            raw_png = pio.to_image(fig_dict, format="png", width=width, height=height, scale=1.0)
+            img = Image.open(io.BytesIO(raw_png)).convert("RGB").quantize(colors=128, method=Image.Quantize.FASTOCTREE)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG", optimize=True)
+            display({"image/png": buf.getvalue()}, raw=True)
+        except Exception:
+            pass
+
+        div_id = f"plotly-{uuid.uuid4().hex}"
+        fig_json = pio.to_json(fig_dict, validate=False, remove_uids=False).replace("</", "<\\/")
+        html = (
+            f'<div id="{div_id}" class="plotly-graph-div" style="width:100%;"></div>\n'
+            '<script type="text/javascript">\n'
+            "(function() {\n"
+            f"  var divId = {json.dumps(div_id)};\n"
+            f"  var plotHeight = {height};\n"
+            f"  var fig = {fig_json};\n"
+            "  function hideFallbackPng(el) {\n"
+            "    var node = el;\n"
+            "    for (var i = 0; i < 6 && node; i++) {\n"
+            "      var prev = node.previousElementSibling;\n"
+            "      if (prev && prev.querySelector && prev.querySelector('img')) {\n"
+            "        prev.style.display = 'none';\n"
+            "        return;\n"
+            "      }\n"
+            "      node = node.parentElement;\n"
+            "    }\n"
+            "  }\n"
+            "  function draw() {\n"
+            "    var el = document.getElementById(divId);\n"
+            "    if (!el || !window.Plotly) return;\n"
+            "    el.style.height = plotHeight + 'px';\n"
+            "    window.Plotly.newPlot(el, fig.data || [], fig.layout || {}, {responsive: true}).then(function() {\n"
+            "      hideFallbackPng(el);\n"
+            "      if (fig.frames && fig.frames.length) {\n"
+            "        window.Plotly.addFrames(el, fig.frames);\n"
+            "      }\n"
+            "    });\n"
+            "  }\n"
+            "  if (window.Plotly) {\n"
+            "    draw();\n"
+            "  } else {\n"
+            "    window._enadePlotlyQueue = window._enadePlotlyQueue || [];\n"
+            "    window._enadePlotlyQueue.push(draw);\n"
+            "    if (!window._enadePlotlyLoading) {\n"
+            "      window._enadePlotlyLoading = true;\n"
+            '      var s = document.createElement("script");\n'
+            f"      s.src = {json.dumps(PLOTLY_CDN_URL)};\n"
+            '      s.charset = "utf-8";\n'
+            "      s.onload = function() {\n"
+            "        var q = window._enadePlotlyQueue || [];\n"
+            "        window._enadePlotlyQueue = [];\n"
+            "        q.forEach(function(fn) { try { fn(); } catch (e) { console.error(e); } });\n"
+            "      };\n"
+            "      document.head.appendChild(s);\n"
+            "    }\n"
+            "  }\n"
+            "})();\n"
+            "</script>"
+        )
+        display({"text/html": html}, raw=True)
+
+
+def _configure_plotly_renderer() -> None:
+    """Register the universal renderer so Plotly charts render on GitHub, JupyterLab 4, Notebook 7, and Colab."""
+    pio.renderers["enade_universal"] = _EnadeUniversalRenderer()
+    pio.renderers.default = "enade_universal"
+
+
+_configure_plotly_renderer()
 
 
 def plot_target_distribution(
@@ -461,7 +552,7 @@ def plot_model_comparison(
 
     initial_name = default_model if default_model in evaluations else model_names[-1]
     initial_idx = model_names.index(initial_name)
-    y_actual = np.asarray(y_true, dtype=float)
+    y_actual = np.round(np.asarray(y_true, dtype=float), 2)
 
     fig = make_subplots(
         rows=1,
@@ -490,8 +581,8 @@ def plot_model_comparison(
     per_model_meta: list[dict[str, object]] = []
     for idx, model_name in enumerate(model_names):
         evaluation = evaluations[model_name]
-        y_pred = np.asarray(evaluation.y_pred, dtype=float)
-        residuals = y_actual - y_pred
+        y_pred = np.round(np.asarray(evaluation.y_pred, dtype=float), 2)
+        residuals = np.round(y_actual - y_pred, 2)
         is_visible = idx == initial_idx
 
         fig.add_trace(
@@ -1299,9 +1390,9 @@ def plot_multi_dataset_predictions(
     meta_list: list[dict[str, object]] = []
     for idx, ds_name in enumerate(dataset_names):
         bundle = predictions_by_dataset[ds_name]
-        y_true = np.asarray(bundle["y_true"], dtype=float)
-        y_pred = np.asarray(bundle["y_pred"], dtype=float)
-        residuals = y_true - y_pred
+        y_true = np.round(np.asarray(bundle["y_true"], dtype=float), 2)
+        y_pred = np.round(np.asarray(bundle["y_pred"], dtype=float), 2)
+        residuals = np.round(y_true - y_pred, 2)
         metrics: Mapping[str, float] = bundle["metrics"]  # type: ignore[assignment]
         res_mean = float(bundle.get("residuals_mean", residuals.mean()))  # type: ignore[arg-type]
         res_std = float(bundle.get("residuals_std", residuals.std()))  # type: ignore[arg-type]
